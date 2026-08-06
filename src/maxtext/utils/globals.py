@@ -52,6 +52,7 @@ HF_IDS = {
     "gemma3-27b": "google/gemma-3-27b-it",
     "gemma4-26b": "google/gemma-4-26b-a4b-it",
     "gemma4-31b": "google/gemma-4-31b-it",
+    "gemma4-12b": "google/gemma-4-12B-it",
     "gemma4-e2b": "google/gemma-4-E2B-it",
     "gemma4-e4b": "google/gemma-4-E4B-it",
     "qwen2.5-1.5b": "Qwen/Qwen2.5-1.5B-Instruct",

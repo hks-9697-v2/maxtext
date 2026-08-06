@@ -622,7 +622,7 @@ class Gemma4VisionProjector(nnx.Module):
     )
 
     self.norm = normalizations.RMSNorm(
-        num_features=config.emb_dim,
+        num_features=getattr(config, "hidden_size_for_vit", config.emb_dim),
         dtype=config.dtype_mm,
         weight_dtype=config.weight_dtype,
         epsilon=config.normalization_layer_epsilon,
@@ -648,3 +648,113 @@ def gemma4_vision_encoder_as_linen(config: Config, mesh: Mesh) -> nn.Module:
       abstract_init=False,
       metadata_fn=initializers.variable_to_logically_partitioned,
   )
+
+
+class Gemma4UnifiedVisionEmbedder(nnx.Module):
+  """Encoder-free vision embedder for Gemma 4 Unified models.
+
+  Pipeline: raw_patches (48x48x3=6912) -> LN1 -> Dense -> LN2 -> +factorized_posemb -> LN3
+  The subsequent projection (RMSNorm without scale -> Dense) is handled by Gemma4VisionProjector.
+  """
+
+  def __init__(self, config: Config, mesh: Mesh, *, rngs: nnx.Rngs):
+    self.config = config
+    self.mesh = mesh
+    self.rngs = rngs
+
+    patch_size = config.patch_size_for_vit
+    pooling_kernel_size = getattr(config, "spatial_merge_size_for_vit", getattr(config, "pooling_kernel_size_for_vit", 3))
+    self.model_patch_size = patch_size * pooling_kernel_size
+    patch_dim = (self.model_patch_size**2) * config.num_channels_for_vit
+    hidden_size = config.hidden_size_for_vit
+
+    self.patch_ln1 = nnx.LayerNorm(
+        num_features=patch_dim,
+        epsilon=config.normalization_layer_epsilon,
+        rngs=rngs,
+    )
+    self.patch_dense = linears.DenseGeneral(
+        in_features_shape=patch_dim,
+        out_features_shape=hidden_size,
+        use_bias=True,
+        dtype=config.dtype_mm,
+        weight_dtype=config.weight_dtype,
+        matmul_precision=config.matmul_precision,
+        rngs=rngs,
+    )
+    self.patch_ln2 = nnx.LayerNorm(
+        num_features=hidden_size,
+        epsilon=config.normalization_layer_epsilon,
+        rngs=rngs,
+    )
+
+    pos_emb_init = nnx.initializers.normal(stddev=0.02)
+    self.pos_embedding = nnx.Param(
+        pos_emb_init(
+            rngs.params(),
+            (config.num_position_embeddings_for_vit, 2, hidden_size),
+            jnp.float32,
+        )
+    )
+    self.pos_norm = nnx.LayerNorm(
+        num_features=hidden_size,
+        epsilon=config.normalization_layer_epsilon,
+        rngs=rngs,
+    )
+
+  def __call__(
+      self,
+      inputs: jax.Array,
+      positions_xy: jax.Array | None = None,
+      deterministic: bool = False,
+  ) -> jax.Array:
+    """Processes input images or patches through the encoder-free vision pipeline."""
+    del deterministic
+    if inputs.ndim == 4:
+      inputs = jnp.expand_dims(inputs, 1)
+
+    if inputs.ndim == 5:
+      # [B, N, H, W, C]
+      b, n, h, w, c = inputs.shape
+      inputs_flat = jnp.reshape(inputs, (b * n, h, w, c))
+      patches, positions_xy = patchify(inputs_flat, self.model_patch_size)
+    else:
+      # Pre-patchified inputs
+      if inputs.ndim == 3:
+        inputs = jnp.expand_dims(inputs, 1)
+      b, n, l, d = inputs.shape
+      patches = jnp.reshape(inputs, (b * n, l, d))
+      if positions_xy is not None:
+        if positions_xy.ndim == 3:
+          positions_xy = jnp.expand_dims(positions_xy, 1)
+        positions_xy = jnp.reshape(positions_xy, (b * n, positions_xy.shape[-2], 2))
+
+    x = self.patch_ln1(patches)
+    x = self.patch_dense(x)
+    x = self.patch_ln2(x)
+
+    pos_embedding_val = (
+        self.pos_embedding.get_value() if hasattr(self.pos_embedding, "get_value") else self.pos_embedding.value
+    )
+    pos_embed = factorized_posemb(
+        cast(jax.Array, pos_embedding_val),
+        positions_xy,
+        self.config.matmul_precision,
+    ).astype(x.dtype)
+    x = x + pos_embed
+    x = self.pos_norm(x)
+
+    return jnp.reshape(x, (b, n, x.shape[1], x.shape[2]))
+
+
+def gemma4_unified_vision_encoder_as_linen(config: Config, mesh: Mesh) -> nn.Module:
+  """Wraps the Gemma 4 Unified Vision Encoder as a Linen module."""
+  return nnx_wrappers.to_linen(
+      Gemma4UnifiedVisionEmbedder,
+      config=config,
+      mesh=mesh,
+      name="Gemma4UnifiedVisionEmbedder",
+      abstract_init=False,
+      metadata_fn=initializers.variable_to_logically_partitioned,
+  )
+

@@ -243,43 +243,62 @@ def GEMMA4_HF_WEIGHTS_TO_SHAPE(config):
       shapes[f"{hf_prefix}.mlp.down_proj.weight"] = [hidden_size, intermediate_size]
 
   if vision_cfg:
-    vis_hidden = vision_cfg["hidden_size"]
-    vis_intermediate = vision_cfg["intermediate_size"]
-    vis_num_layers = vision_cfg["num_hidden_layers"]
-    vis_num_heads = vision_cfg["num_attention_heads"]
-    vis_head_dim = vision_cfg["head_dim"]
-    vis_q_dim = vis_num_heads * vis_head_dim
-    vis_kv_heads = vision_cfg.get("num_key_value_heads", vis_num_heads)
-    vis_kv_dim = vis_kv_heads * vis_head_dim
-    vis_pos_emb_size = vision_cfg.get("position_embedding_size", 10240)
-    vis_patch_size = vision_cfg.get("patch_size", 16)
-    num_channels = 3  # RGB
-    patch_flat = num_channels * vis_patch_size * vis_patch_size
+    vis_num_layers = vision_cfg.get("num_hidden_layers", 0)
+    if vis_num_layers == 0:
+      vis_patch_size = vision_cfg.get("patch_size", 16)
+      pooling_kernel_size = vision_cfg.get("pooling_kernel_size", 3)
+      model_patch_size = vis_patch_size * pooling_kernel_size  # 48
+      patch_dim = (model_patch_size**2) * 3  # 6912
+      mm_embed_dim = vision_cfg.get("mm_embed_dim", vision_cfg.get("hidden_size", 3840))
+      mm_posemb_size = vision_cfg.get("mm_posemb_size", 1120)
 
-    # VisionEntry: input_proj is a linear [patch_flat, vis_hidden] transposed to [vis_hidden, patch_flat]
-    shapes["model.vision_tower.patch_embedder.input_proj.weight"] = [vis_hidden, patch_flat]
-    # pos_emb_param MaxText shape (N, 2, D) -> transpose(1,0,2) -> HF (2, N, D)
-    shapes["model.vision_tower.patch_embedder.position_embedding_table"] = [2, vis_pos_emb_size, vis_hidden]
-    shapes["model.vision_tower.std_scale"] = [vis_hidden]
-    shapes["model.vision_tower.std_bias"] = [vis_hidden]
-    # Vision projector: [vis_hidden, hidden_size] -> reshape_kernel -> [hidden_size, vis_hidden]
-    shapes["model.embed_vision.embedding_projection.weight"] = [hidden_size, vis_hidden]
+      shapes["model.vision_embedder.patch_ln1.weight"] = [patch_dim]
+      shapes["model.vision_embedder.patch_ln1.bias"] = [patch_dim]
+      shapes["model.vision_embedder.patch_dense.weight"] = [mm_embed_dim, patch_dim]
+      shapes["model.vision_embedder.patch_dense.bias"] = [mm_embed_dim]
+      shapes["model.vision_embedder.patch_ln2.weight"] = [mm_embed_dim]
+      shapes["model.vision_embedder.patch_ln2.bias"] = [mm_embed_dim]
+      shapes["model.vision_embedder.pos_embedding"] = [mm_posemb_size, 2, mm_embed_dim]
+      shapes["model.vision_embedder.pos_norm.weight"] = [mm_embed_dim]
+      shapes["model.vision_embedder.pos_norm.bias"] = [mm_embed_dim]
+      shapes["model.embed_vision.embedding_projection.weight"] = [hidden_size, mm_embed_dim]
+    else:
+      vis_hidden = vision_cfg["hidden_size"]
+      vis_intermediate = vision_cfg["intermediate_size"]
+      vis_num_heads = vision_cfg["num_attention_heads"]
+      vis_head_dim = vision_cfg["head_dim"]
+      vis_q_dim = vis_num_heads * vis_head_dim
+      vis_kv_heads = vision_cfg.get("num_key_value_heads", vis_num_heads)
+      vis_kv_dim = vis_kv_heads * vis_head_dim
+      vis_pos_emb_size = vision_cfg.get("position_embedding_size", 10240)
+      vis_patch_size = vision_cfg.get("patch_size", 16)
+      num_channels = 3  # RGB
+      patch_flat = num_channels * vis_patch_size * vis_patch_size
 
-    for i in range(vis_num_layers):
-      vis_prefix = f"model.vision_tower.encoder.layers.{i}"
-      shapes[f"{vis_prefix}.self_attn.q_proj.linear.weight"] = [vis_q_dim, vis_hidden]
-      shapes[f"{vis_prefix}.self_attn.k_proj.linear.weight"] = [vis_kv_dim, vis_hidden]
-      shapes[f"{vis_prefix}.self_attn.v_proj.linear.weight"] = [vis_kv_dim, vis_hidden]
-      shapes[f"{vis_prefix}.self_attn.o_proj.linear.weight"] = [vis_hidden, vis_q_dim]
-      shapes[f"{vis_prefix}.self_attn.q_norm.weight"] = [vis_head_dim]
-      shapes[f"{vis_prefix}.self_attn.k_norm.weight"] = [vis_head_dim]
-      shapes[f"{vis_prefix}.input_layernorm.weight"] = [vis_hidden]
-      shapes[f"{vis_prefix}.post_attention_layernorm.weight"] = [vis_hidden]
-      shapes[f"{vis_prefix}.pre_feedforward_layernorm.weight"] = [vis_hidden]
-      shapes[f"{vis_prefix}.post_feedforward_layernorm.weight"] = [vis_hidden]
-      shapes[f"{vis_prefix}.mlp.gate_proj.linear.weight"] = [vis_intermediate, vis_hidden]
-      shapes[f"{vis_prefix}.mlp.up_proj.linear.weight"] = [vis_intermediate, vis_hidden]
-      shapes[f"{vis_prefix}.mlp.down_proj.linear.weight"] = [vis_hidden, vis_intermediate]
+      # VisionEntry: input_proj is a linear [patch_flat, vis_hidden] transposed to [vis_hidden, patch_flat]
+      shapes["model.vision_tower.patch_embedder.input_proj.weight"] = [vis_hidden, patch_flat]
+      # pos_emb_param MaxText shape (N, 2, D) -> transpose(1,0,2) -> HF (2, N, D)
+      shapes["model.vision_tower.patch_embedder.position_embedding_table"] = [2, vis_pos_emb_size, vis_hidden]
+      shapes["model.vision_tower.std_scale"] = [vis_hidden]
+      shapes["model.vision_tower.std_bias"] = [vis_hidden]
+      # Vision projector: [vis_hidden, hidden_size] -> reshape_kernel -> [hidden_size, vis_hidden]
+      shapes["model.embed_vision.embedding_projection.weight"] = [hidden_size, vis_hidden]
+
+      for i in range(vis_num_layers):
+        vis_prefix = f"model.vision_tower.encoder.layers.{i}"
+        shapes[f"{vis_prefix}.self_attn.q_proj.linear.weight"] = [vis_q_dim, vis_hidden]
+        shapes[f"{vis_prefix}.self_attn.k_proj.linear.weight"] = [vis_kv_dim, vis_hidden]
+        shapes[f"{vis_prefix}.self_attn.v_proj.linear.weight"] = [vis_kv_dim, vis_hidden]
+        shapes[f"{vis_prefix}.self_attn.o_proj.linear.weight"] = [vis_hidden, vis_q_dim]
+        shapes[f"{vis_prefix}.self_attn.q_norm.weight"] = [vis_head_dim]
+        shapes[f"{vis_prefix}.self_attn.k_norm.weight"] = [vis_head_dim]
+        shapes[f"{vis_prefix}.input_layernorm.weight"] = [vis_hidden]
+        shapes[f"{vis_prefix}.post_attention_layernorm.weight"] = [vis_hidden]
+        shapes[f"{vis_prefix}.pre_feedforward_layernorm.weight"] = [vis_hidden]
+        shapes[f"{vis_prefix}.post_feedforward_layernorm.weight"] = [vis_hidden]
+        shapes[f"{vis_prefix}.mlp.gate_proj.linear.weight"] = [vis_intermediate, vis_hidden]
+        shapes[f"{vis_prefix}.mlp.up_proj.linear.weight"] = [vis_intermediate, vis_hidden]
+        shapes[f"{vis_prefix}.mlp.down_proj.linear.weight"] = [vis_hidden, vis_intermediate]
 
   return shapes
 
@@ -1275,6 +1294,7 @@ HF_SHAPE = {
     "gemma3-4b": GEMMA3_HF_WEIGHTS_TO_SHAPE,
     "gemma3-12b": GEMMA3_HF_WEIGHTS_TO_SHAPE,
     "gemma3-27b": GEMMA3_HF_WEIGHTS_TO_SHAPE,
+    "gemma4-12b": GEMMA4_HF_WEIGHTS_TO_SHAPE,
     "gemma4-26b": GEMMA4_HF_WEIGHTS_TO_SHAPE,
     "gemma4-31b": GEMMA4_HF_WEIGHTS_TO_SHAPE,
     "gemma4-e2b": GEMMA4_SMALL_HF_WEIGHTS_TO_SHAPE,

@@ -54,7 +54,17 @@ class SyntheticDataIterator:
         sequence_positions, (config.global_batch_size_to_load, config.max_target_length + 1)
     )
     segmentation = jnp.ones((config.global_batch_size_to_load, config.max_target_length), dtype=jnp.int32)
-    self.data = (tokens, batch_positions, segmentation)
+    if config.use_multimodal:
+      img_size = config.image_size_for_vit
+      h, w = img_size if isinstance(img_size, (list, tuple)) else (img_size, img_size)
+      images = jax.random.normal(
+          jax.random.PRNGKey(1),
+          (config.global_batch_size_to_load, h, w, getattr(config, "num_channels_for_vit", 3)),
+          dtype=jnp.float32,
+      )
+      self.data = (tokens, batch_positions, segmentation, images)
+    else:
+      self.data = (tokens, batch_positions, segmentation)
 
   def reset(self):
     pass  # Synthetic data is stateless; nothing to reset.
@@ -69,9 +79,13 @@ class SyntheticDataIterator:
   @staticmethod
   def raw_generate_synthetic_data(config: pyconfig.HyperParameters, data):
     """Generates a single batch of synthetic data"""
-    tokens, positions, segmentation = data
-
     output = {}
+    if config.use_multimodal:
+      tokens, positions, segmentation, images = data
+      output["images"] = images
+    else:
+      tokens, positions, segmentation = data
+
     output["inputs"] = tokens[:, :-1]
     output["inputs_position"] = positions[:, :-1]
     output["inputs_segmentation"] = segmentation

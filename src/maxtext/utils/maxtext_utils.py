@@ -963,10 +963,61 @@ def calculate_engram_tflops(config):
   return learnable_tflops, attention_tflops
 
 
+def calculate_gemma4_vision_layers_tflops_per_device(config):
+  """Estimate TFLOPs for Gemma4 vision encoder / unified embedder."""
+  B = config.per_device_batch_size
+  embed_dim = config.emb_dim
+  num_layers = getattr(config, "num_hidden_layers_for_vit", 0)
+
+  if num_layers == 0:
+    # Encoder-free unified vision embedder
+    img_size = config.image_size_for_vit
+    H, W = img_size if isinstance(img_size, (list, tuple)) else (img_size, img_size)
+    P = getattr(config, "patch_size_for_vit", 16)
+    M = getattr(config, "pooling_kernel_size", 3)
+    model_patch_size = P * M
+    num_tokens = (H // model_patch_size) * (W // model_patch_size)
+    in_dim = model_patch_size * model_patch_size * getattr(config, "num_channels_for_vit", 3)
+    patch_dense_flops = 2 * B * num_tokens * in_dim * embed_dim
+    projector_flops = 2 * B * num_tokens * embed_dim * embed_dim
+    learnable_weight_flops = (patch_dense_flops + projector_flops) * 3
+    total_attn_flops = 0
+  else:
+    # ViT-based vision encoder
+    img_size = config.image_size_for_vit
+    H = W = img_size if isinstance(img_size, int) else img_size[0]
+    P = getattr(config, "patch_size_for_vit", 14)
+    C = getattr(config, "num_channels_for_vit", 3)
+    hidden_dim = getattr(config, "hidden_size_for_vit", 1152)
+    intermediate_dim = getattr(config, "mlp_dim_for_vit", 4304)
+    num_patches_h = H // P
+    num_patches_w = W // P
+    seq_len = num_patches_h * num_patches_w
+    patch_embed_flops = 2 * B * seq_len * (C * P * P) * hidden_dim
+    qkv_flops = 3 * (2 * B * seq_len * hidden_dim * hidden_dim) * num_layers
+    attn_flops = (4 * B * seq_len * seq_len * hidden_dim) * num_layers
+    proj_flops = (2 * B * seq_len * hidden_dim * hidden_dim) * num_layers
+    mlp_flops = 2 * (2 * B * seq_len * hidden_dim * intermediate_dim) * num_layers
+    vision_exit_pool = getattr(config, "vision_exit_pooling_window", 4)
+    seq_len_pooled = (num_patches_h // vision_exit_pool) * (num_patches_w // vision_exit_pool)
+    vision_embedder_flops = 2 * B * seq_len_pooled * hidden_dim * embed_dim
+    learnable_weight_flops = (patch_embed_flops + qkv_flops + proj_flops + mlp_flops + vision_embedder_flops) * 3
+    total_attn_flops = attn_flops * 3
+
+  learnable_weight_tflops = learnable_weight_flops / 1e12
+  total_attn_tflops = total_attn_flops / 1e12
+  total_tflops = learnable_weight_tflops + total_attn_tflops
+  return total_tflops, learnable_weight_tflops, total_attn_tflops
+
+
 def calculate_vision_encoder_tflops(config):
   """Calculate vision encoder TFLOPs per prefill step per device."""
   if config.model_name.startswith("gemma3"):
     mm_total_tflops, mm_learnable_weight_tflops, mm_attention_tflops = calculate_gemma3_vision_layers_tflops_per_device(
+        config
+    )
+  elif config.model_name.startswith("gemma4"):
+    mm_total_tflops, mm_learnable_weight_tflops, mm_attention_tflops = calculate_gemma4_vision_layers_tflops_per_device(
         config
     )
   elif config.model_name.startswith("llama4"):

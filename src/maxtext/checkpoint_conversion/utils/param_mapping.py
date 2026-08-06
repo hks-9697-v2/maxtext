@@ -2783,24 +2783,40 @@ def GEMMA4_MAXTEXT_TO_HF_PARAM_MAPPING(config, maxtext_config, scan_layers=False
   }
   if vcfg:
     nvis = vcfg.get("num_hidden_layers", 0)
-    mapping.update(
-        {
-            "params-vision_encoder-Gemma4VisionEncoderLayer_0-vision_entry-input_projection-kernel": (
-                "model.vision_tower.patch_embedder.input_proj.weight"
-            ),
-            "params-vision_encoder-Gemma4VisionEncoderLayer_0-vision_entry-pos_emb_param": (
-                "model.vision_tower.patch_embedder.position_embedding_table"
-            ),
-            "params-vision_encoder-Gemma4VisionProjector_0-projection-kernel": (
-                "model.embed_vision.embedding_projection.weight"
-            ),
-            "params-vision_encoder-Gemma4VisionEncoderLayer_0-std_scale": ("model.vision_tower.std_scale"),
-            "params-vision_encoder-Gemma4VisionEncoderLayer_0-std_bias": ("model.vision_tower.std_bias"),
-        }
-    )
-    for i in range(nvis):
-      prefix = f"params-vision_encoder-Gemma4VisionEncoderLayer_0-layer_{i}"
-      hf_prefix = f"model.vision_tower.encoder.layers.{i}"
+    if nvis == 0:
+      mapping.update(
+          {
+              "params-vision_encoder-Gemma4UnifiedVisionEmbedder_0-patch_ln1-scale": "model.vision_embedder.patch_ln1.weight",
+              "params-vision_encoder-Gemma4UnifiedVisionEmbedder_0-patch_ln1-bias": "model.vision_embedder.patch_ln1.bias",
+              "params-vision_encoder-Gemma4UnifiedVisionEmbedder_0-patch_dense-kernel": "model.vision_embedder.patch_dense.weight",
+              "params-vision_encoder-Gemma4UnifiedVisionEmbedder_0-patch_dense-bias": "model.vision_embedder.patch_dense.bias",
+              "params-vision_encoder-Gemma4UnifiedVisionEmbedder_0-patch_ln2-scale": "model.vision_embedder.patch_ln2.weight",
+              "params-vision_encoder-Gemma4UnifiedVisionEmbedder_0-patch_ln2-bias": "model.vision_embedder.patch_ln2.bias",
+              "params-vision_encoder-Gemma4UnifiedVisionEmbedder_0-pos_embedding": "model.vision_embedder.pos_embedding",
+              "params-vision_encoder-Gemma4UnifiedVisionEmbedder_0-pos_norm-scale": "model.vision_embedder.pos_norm.weight",
+              "params-vision_encoder-Gemma4UnifiedVisionEmbedder_0-pos_norm-bias": "model.vision_embedder.pos_norm.bias",
+              "params-vision_encoder-Gemma4VisionProjector_0-projection-kernel": "model.embed_vision.embedding_projection.weight",
+          }
+      )
+    else:
+      mapping.update(
+          {
+              "params-vision_encoder-Gemma4VisionEncoderLayer_0-vision_entry-input_projection-kernel": (
+                  "model.vision_tower.patch_embedder.input_proj.weight"
+              ),
+              "params-vision_encoder-Gemma4VisionEncoderLayer_0-vision_entry-pos_emb_param": (
+                  "model.vision_tower.patch_embedder.position_embedding_table"
+              ),
+              "params-vision_encoder-Gemma4VisionProjector_0-projection-kernel": (
+                  "model.embed_vision.embedding_projection.weight"
+              ),
+              "params-vision_encoder-Gemma4VisionEncoderLayer_0-std_scale": ("model.vision_tower.std_scale"),
+              "params-vision_encoder-Gemma4VisionEncoderLayer_0-std_bias": ("model.vision_tower.std_bias"),
+          }
+      )
+      for i in range(nvis):
+        prefix = f"params-vision_encoder-Gemma4VisionEncoderLayer_0-layer_{i}"
+        hf_prefix = f"model.vision_tower.encoder.layers.{i}"
       mapping.update(
           {
               f"{prefix}-attention-query-kernel": f"{hf_prefix}.self_attn.q_proj.linear.weight",
@@ -3475,10 +3491,33 @@ def GEMMA4_MAXTEXT_TO_HF_PARAM_HOOK_FN(config, maxtext_config, scan_layers=False
         wi0_key = f"{prefix}-mlp-moe_block-MoeBlock_0-wi_0"
         wi1_key = f"{prefix}-mlp-moe_block-MoeBlock_0-wi_1"
         hooks[(wi0_key, wi1_key)] = moe_gate_up_hook
-      else:
+      elif num_experts > 1:
         hooks[f"{prefix}-mlp-moe_block-MoeBlock_0-wi_0"] = split_moe_wi0
         hooks[f"{prefix}-mlp-moe_block-MoeBlock_0-wi_1"] = split_moe_wi1
-      hooks[f"{prefix}-mlp-moe_block-MoeBlock_0-wo"] = reshape_moe_wo
+        hooks[f"{prefix}-mlp-moe_block-MoeBlock_0-wo"] = reshape_moe_wo
+
+  # Vision hooks
+  vcfg = config.get("vision_config", {})
+  if vcfg:
+    nvis = vcfg.get("num_hidden_layers", 0)
+    hooks["params-vision_encoder-Gemma4VisionProjector_0-projection-kernel"] = reshape_kernel
+    if nvis == 0:
+      hooks["params-vision_encoder-Gemma4UnifiedVisionEmbedder_0-patch_dense-kernel"] = reshape_kernel
+    else:
+      hooks["params-vision_encoder-Gemma4VisionEncoderLayer_0-vision_entry-input_projection-kernel"] = reshape_kernel
+      for i in range(nvis):
+        prefix = f"params-vision_encoder-Gemma4VisionEncoderLayer_0-layer_{i}"
+        for k in [
+            "attention-query-kernel",
+            "attention-key-kernel",
+            "attention-value-kernel",
+            "attention-out-kernel",
+            "mlp-wi_0-kernel",
+            "mlp-wi_1-kernel",
+            "mlp-wo-kernel",
+        ]:
+          hooks[f"{prefix}-{k}"] = reshape_kernel
+
   return hooks
 
 
@@ -4208,6 +4247,7 @@ PARAM_MAPPING = {
     "gemma3-4b": GEMMA3_MAXTEXT_TO_HF_PARAM_MAPPING,
     "gemma3-12b": GEMMA3_MAXTEXT_TO_HF_PARAM_MAPPING,
     "gemma3-27b": GEMMA3_MAXTEXT_TO_HF_PARAM_MAPPING,
+    "gemma4-12b": GEMMA4_MAXTEXT_TO_HF_PARAM_MAPPING,
     "gemma4-26b": GEMMA4_MAXTEXT_TO_HF_PARAM_MAPPING,
     "gemma4-31b": GEMMA4_MAXTEXT_TO_HF_PARAM_MAPPING,
     "gemma4-e2b": GEMMA4_SMALL_MAXTEXT_TO_HF_PARAM_MAPPING,
@@ -4262,6 +4302,7 @@ HOOK_FNS = {
     "gemma3-4b": GEMMA3_MAXTEXT_TO_HF_PARAM_HOOK_FN,
     "gemma3-12b": GEMMA3_MAXTEXT_TO_HF_PARAM_HOOK_FN,
     "gemma3-27b": GEMMA3_MAXTEXT_TO_HF_PARAM_HOOK_FN,
+    "gemma4-12b": GEMMA4_MAXTEXT_TO_HF_PARAM_HOOK_FN,
     "gemma4-26b": GEMMA4_MAXTEXT_TO_HF_PARAM_HOOK_FN,
     "gemma4-31b": GEMMA4_MAXTEXT_TO_HF_PARAM_HOOK_FN,
     "gemma4-e2b": GEMMA4_SMALL_MAXTEXT_TO_HF_PARAM_HOOK_FN,
