@@ -84,6 +84,15 @@ def save_golden_logits(
     from transformers import Qwen3VLForConditionalGeneration  # pylint: disable=import-outside-toplevel
 
     model_class = Qwen3VLForConditionalGeneration
+  elif "gemma-4" in model_id.lower() or "gemma4" in model_id.lower():
+    try:
+      from transformers import Gemma4UnifiedForConditionalGeneration  # pylint: disable=import-outside-toplevel
+
+      model_class = Gemma4UnifiedForConditionalGeneration
+    except ImportError:
+      from transformers import AutoModelForCausalLM  # pylint: disable=import-outside-toplevel
+
+      model_class = AutoModelForCausalLM
   else:
     from transformers import AutoModelForCausalLM  # pylint: disable=import-outside-toplevel
 
@@ -119,11 +128,15 @@ def save_golden_logits(
         image = image_file.convert("RGB")
       if model_id.startswith("meta-llama/Llama-4"):
         image = image.resize((336, 336))
-      elif "gemma-4" in model_id.lower():
+      elif "gemma-4" in model_id.lower() or "gemma4" in model_id.lower():
         # Force exact dimensions to prevent HF from dynamically padding
         # PIL resize expects (Width, Height). Matches MaxText's [672, 960]
         image = image.resize((960, 672), resample=Image.Resampling.BICUBIC)
-      processor = AutoProcessor.from_pretrained(model_id, token=True) if image_paths else None
+
+      try:
+        processor = AutoProcessor.from_pretrained(model_id, token=True)
+      except Exception:
+        processor = None
 
       if processor is not None and hasattr(processor, "image_token"):
         for placeholder in ["<img>", "<image>", "<|image|>"]:
@@ -131,17 +144,59 @@ def save_golden_logits(
         # Update the saved data dictionary so MaxText gets the correct token too
         data_to_save["prompt"] = prompt_text
 
-      if apply_chat_template:
-        messages = [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": prompt_text}]}]
-        formatted_prompt = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-        inputs = processor(text=formatted_prompt, images=image, return_tensors="pt")
+      if processor is not None:
+        if apply_chat_template:
+          messages = [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": prompt_text}]}]
+          formatted_prompt = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+          inputs = processor(text=formatted_prompt, images=image, return_tensors="pt")
+        else:
+          formatted_prompt = prompt_text
+          inputs = processor(text=formatted_prompt, images=image, return_tensors="pt", add_special_tokens=False)
       else:
-        formatted_prompt = prompt_text
-        inputs = processor(text=formatted_prompt, images=image, return_tensors="pt", add_special_tokens=False)
+        # Fallback for Gemma 4 unified models with separate image processor
+        from transformers.models.gemma4_unified.image_processing_gemma4_unified import (  # pylint: disable=import-outside-toplevel
+            Gemma4UnifiedImageProcessor,
+        )
 
-      inputs["pixel_values"] = inputs["pixel_values"].to(torch.float32)
+        img_proc = Gemma4UnifiedImageProcessor()
+        img_processed = img_proc(image, return_tensors="pt")
+        pixel_values = img_processed["pixel_values"].to(torch_dtype or torch.float32)
+        image_position_ids = img_processed["image_position_ids"]
+
+        if apply_chat_template:
+          formatted_prompt = f"<bos><|turn>user\n<|image|>{prompt_text}<turn|>\n<|turn>model\n"
+        else:
+          formatted_prompt = prompt_text
+
+        input_ids = tokenizer.encode(formatted_prompt, add_special_tokens=False, return_tensors="pt")
+        tokens_list = input_ids[0].tolist()
+        img_token_id = 258880
+        expanded_tokens = []
+        for t in tokens_list:
+          if t == img_token_id:
+            expanded_tokens.extend([img_token_id] * 280)
+          else:
+            expanded_tokens.append(t)
+        input_ids = torch.tensor([expanded_tokens], dtype=torch.long)
+        mm_token_type_ids = torch.zeros_like(input_ids)
+        mm_token_type_ids[input_ids == img_token_id] = 1
+        inputs = {
+            "input_ids": input_ids,
+            "pixel_values": pixel_values,
+            "image_position_ids": image_position_ids,
+            "mm_token_type_ids": mm_token_type_ids,
+        }
+
+      if "pixel_values" in inputs and isinstance(inputs["pixel_values"], torch.Tensor):
+        inputs["pixel_values"] = inputs["pixel_values"].to(torch_dtype or torch.float32)
       print(f"{apply_chat_template=} {formatted_prompt=}")
-      data_to_save.update({"formatted_prompt": formatted_prompt, "image_path": image_paths[i]})
+      data_to_save.update(
+          {
+              "formatted_prompt": formatted_prompt,
+              "image_path": image_paths[i],
+              "pixel_values": np.asarray(image, dtype=np.float32),
+          }
+      )
     else:
       input_ids = tokenizer.encode(prompt_text, return_tensors="pt")
       inputs = {"input_ids": input_ids}
@@ -150,12 +205,20 @@ def save_golden_logits(
     with torch.no_grad():
       outputs = model(**inputs)
       logits = outputs.logits.cpu().to(torch.float32).numpy()
+      if hasattr(outputs, "image_hidden_states") and outputs.image_hidden_states is not None:
+        data_to_save["golden_image_features"] = outputs.image_hidden_states.cpu().to(torch.float32).numpy()
 
     # 3. Populate final data dictionary with tensors from inputs and logits
     for key, value in inputs.items():
       new_key = "tokens" if key == "input_ids" else key
-      val_np = value.cpu().numpy()
-      if key == "pixel_values" and "qwen3-vl" in model_id.lower():
+      if isinstance(value, torch.Tensor):
+        val_np = value.cpu().to(torch.float32).numpy() if value.dtype == torch.bfloat16 else value.cpu().numpy()
+      else:
+        val_np = np.asarray(value)
+      if key == "pixel_values" and "gemma4" in model_id.lower():
+        # Keep the raw RGB image array already placed in data_to_save
+        continue
+      elif key == "pixel_values" and "qwen3-vl" in model_id.lower():
         data_to_save[new_key] = val_np
       else:
         data_to_save[new_key] = val_np[0] if val_np.ndim > 0 else val_np

@@ -245,12 +245,14 @@ def get_data(golden_data_point, config):
     if model_prefix in ["gemma3", "gemma4"]:
       if pixel_values.ndim == 2:
         h, w = config.image_size_for_vit
-        p = config.patch_size_for_vit
-        c = pixel_values.shape[-1] // (p * p)
-        pixel_values = np.reshape(pixel_values, (h // p, w // p, p, p, c))
+        p = getattr(config, "patch_size_for_vit", 16)
+        m = getattr(config, "spatial_merge_size_for_vit", getattr(config, "pooling_kernel_size", 1))
+        mp = p * m
+        c = pixel_values.shape[-1] // (mp * mp)
+        pixel_values = np.reshape(pixel_values, (h // mp, w // mp, mp, mp, c))
         pixel_values = np.transpose(pixel_values, (0, 2, 1, 3, 4))
         pixel_values = np.reshape(pixel_values, (h, w, c))
-      else:
+      elif pixel_values.ndim == 3 and pixel_values.shape[0] == 3:
         pixel_values = np.transpose(pixel_values, (1, 2, 0))
     elif model_prefix in ["llama4"]:
       pixel_values = pixel_values[None, :]
@@ -422,6 +424,31 @@ def main(config, test_args):  # pylint: disable=W0621
       # Slice to original sequence length, [num_hosts * batch_size, seq_len, vocab_size]
       full_train_logits = full_train_logits[:, :seq_len, :]
 
+      if config.use_multimodal and "golden_image_features" in golden_data_point:
+        golden_vis = np.asarray(golden_data_point["golden_image_features"])
+        if state is None:
+          mt_vis_embeds, _ = model.vision_encoder(input_images=images, deterministic=True)
+        else:
+          vis_params = state.params["params"]["vision_encoder"] if "params" in state.params else state.params["vision_encoder"]
+          mt_vis_embeds, _ = model.vision_encoder.apply(
+              {"params": vis_params},
+              input_images=images,
+              deterministic=True,
+          )
+        mt_vis = np.array(mt_vis_embeds[0, 0])
+        g_vis = golden_vis[0] if golden_vis.ndim == 3 else golden_vis
+        max_vis_diff = float(np.max(np.abs(g_vis - mt_vis)))
+        mean_vis_diff = float(np.mean(np.abs(g_vis - mt_vis)))
+        cos_vis_sim = float(np.sum(g_vis * mt_vis) / (np.linalg.norm(g_vis) * np.linalg.norm(mt_vis)))
+        max_logging.log(
+            f"\n[Vision Embedder Verification]\n"
+            f"  Max absolute difference: {max_vis_diff:.6e}\n"
+            f"  Mean absolute difference: {mean_vis_diff:.6e}\n"
+            f"  Cosine similarity: {cos_vis_sim:.8f}\n"
+            f"  Golden features [0, :5]: {g_vis[0, :5].tolist()}\n"
+            f"  MaxText features [0, :5]: {mt_vis[0, :5].tolist()}"
+        )
+
       token_size = int(test_args.token_size) if test_args.token_size else seq_len
       if full_train_logits.shape[-1] != golden_logits.shape[-1]:
         max_logging.log(
@@ -507,6 +534,8 @@ def main(config, test_args):  # pylint: disable=W0621
             qwen_tokens.image_pad,
             qwen_tokens.video_pad,
         ]
+      elif "gemma4" in config.model_name.lower() or "gemma-4" in config.model_name.lower():
+        ignore_token_ids = [255999, 258880, 258882]
 
       if ignore_token_ids:
         slice_ids = ids[0, start_index:token_size]
@@ -518,11 +547,19 @@ def main(config, test_args):  # pylint: disable=W0621
       max_kl_div_val = jax.numpy.max(kl_div)
       max_kl_div_idx = jax.numpy.argmax(kl_div)
 
-      # print per token kl for debugging, omit for multimodal as the seq length is usually long
-      per_token_kl = "" if config.use_multimodal else f"KL divergence = {kl_div}, "
+      # Print per-token KL for text tokens
+      max_logging.log("\n=== Per-Token KL Breakdown ===")
+      for pos in range(start_index, token_size):
+        t_id = int(ids[0, pos])
+        if ignore_token_ids and t_id in ignore_token_ids:
+          continue
+        tok_kl = float(kl_div[pos - start_index])
+        tok_str = tokenizer.decode([t_id]) if tokenizer else str(t_id)
+        max_logging.log(f"Pos {pos:3d} (token {t_id:6d} {tok_str!r:15s}): KL = {tok_kl:.6f}")
+
       max_logging.log(
           f"\n[KL divergence]\n"
-          f"{per_token_kl} max KL divergence = {max_kl_div_val} at index {max_kl_div_idx}, "
+          f"max KL divergence = {max_kl_div_val} at index {max_kl_div_idx}, "
           f"the corresponding token id is {ids[0, max_kl_div_idx + start_index]}"
       )
 
