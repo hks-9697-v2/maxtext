@@ -974,12 +974,13 @@ def calculate_gemma4_vision_layers_tflops_per_device(config):
     img_size = config.image_size_for_vit
     H, W = img_size if isinstance(img_size, (list, tuple)) else (img_size, img_size)
     P = getattr(config, "patch_size_for_vit", 16)
-    M = getattr(config, "pooling_kernel_size", 3)
+    M = getattr(config, "spatial_merge_size_for_vit", getattr(config, "pooling_kernel_size", 3))
     model_patch_size = P * M
     num_tokens = (H // model_patch_size) * (W // model_patch_size)
     in_dim = model_patch_size * model_patch_size * getattr(config, "num_channels_for_vit", 3)
-    patch_dense_flops = 2 * B * num_tokens * in_dim * embed_dim
-    projector_flops = 2 * B * num_tokens * embed_dim * embed_dim
+    vis_hidden_dim = getattr(config, "hidden_size_for_vit", embed_dim)
+    patch_dense_flops = 2 * B * num_tokens * in_dim * vis_hidden_dim
+    projector_flops = 2 * B * num_tokens * vis_hidden_dim * embed_dim
     learnable_weight_flops = (patch_dense_flops + projector_flops) * 3
     total_attn_flops = 0
   else:

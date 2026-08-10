@@ -36,10 +36,6 @@ try:
       Gemma4UnifiedMultimodalEmbedder as TorchGemma4UnifiedMultimodalEmbedder,
       Gemma4UnifiedRMSNorm as TorchGemma4UnifiedRMSNorm,
   )
-  from tests.utils.multimodal_test_utils import (
-      assert_all_close_jax_torch,
-      create_random_jax_torch,
-  )
 
   HAS_TORCH = True
 except ImportError:

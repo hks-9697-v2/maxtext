@@ -77,7 +77,7 @@ def patchify(images: jax.Array, patch_size: int) -> tuple[jax.Array, jax.Array]:
   # ... (h//p) (w//q) p q c -> ... ((h//p)*(w//q)) (p*q*c)
   patches = jax.lax.reshape(transposed_images, tuple(b) + ((h // p) * (w // q), p * q * c))
 
-  xy = jnp.meshgrid(jnp.arange(w // patch_size), jnp.arange(h // patch_size))
+  xy = jnp.meshgrid(jnp.arange(w // patch_size), jnp.arange(h // patch_size), indexing="xy")
   positions_xy = jnp.stack(xy, axis=-1)
   # yxc -> (yx)c
   positions_xy = jnp.reshape(positions_xy, (-1, 2))

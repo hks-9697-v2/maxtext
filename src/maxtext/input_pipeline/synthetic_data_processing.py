@@ -62,6 +62,17 @@ class SyntheticDataIterator:
           (config.global_batch_size_to_load, h, w, getattr(config, "num_channels_for_vit", 3)),
           dtype=jnp.float32,
       )
+      if "gemma4" in config.model_name:
+        from maxtext.multimodal.processor_gemma4 import (  # pylint: disable=import-outside-toplevel
+            GEMMA4_BEGIN_IMAGE_TOKEN,
+            GEMMA4_END_IMAGE_TOKEN,
+            GEMMA4_TOKEN_PLACEHOLDER,
+        )
+        num_soft = getattr(config, "vision_output_length", 280)
+        if config.max_target_length >= num_soft + 2:
+          tokens = tokens.at[:, 0].set(GEMMA4_BEGIN_IMAGE_TOKEN)
+          tokens = tokens.at[:, 1 : num_soft + 1].set(GEMMA4_TOKEN_PLACEHOLDER)
+          tokens = tokens.at[:, num_soft + 1].set(GEMMA4_END_IMAGE_TOKEN)
       self.data = (tokens, batch_positions, segmentation, images)
     else:
       self.data = (tokens, batch_positions, segmentation)
